@@ -220,6 +220,41 @@ async def rewrite_article(original_title: str, original_body: str) -> Optional[D
         finally:
             if context: await context.close()
 
+import google.generativeai as genai
+
+async def smart_filter_article(title: str, body: str) -> bool:
+    """Phase 3: Fast pre-filtering using Free Gemini API to save browser resources."""
+    try:
+        from dotenv import load_dotenv
+        import os
+        load_dotenv()
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            # If no API key is provided, we skip the fast filter and assume it's good
+            return True
+
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel('gemini-1.5-flash')
+
+        prompt = f"""
+        Is the following text a complete, real news article, or is it just a promotional snippet, an ad, or a menu navigation list?
+        Respond ONLY with YES if it's a real news article, or NO if it's junk.
+
+        Title: {title}
+        Text: {body[:1500]}
+        """
+
+        response = await model.generate_content_async(prompt)
+        if response and response.text:
+            text = response.text.strip().upper()
+            if "NO" in text[:10]:
+                log.info(f"Smart Filter rejected article: {title}")
+                return False
+        return True
+    except Exception as e:
+        log.warning(f"Smart Filter API failed (fallback to accept): {e}")
+        return True
+
 async def fact_check(orig: str, rew: str) -> str:
     if not config.PROMPT_FACT_CHECK: return rew
     log.info("Starting AI Fact Check...")

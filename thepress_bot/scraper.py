@@ -1,10 +1,13 @@
 ﻿import asyncio
 import os
+import random
 from typing import Dict, List, Optional, Any
 import httpx
 from bs4 import BeautifulSoup
 from googlenewsdecoder import new_decoderv1
 from playwright.async_api import async_playwright, BrowserContext, Page
+from playwright_stealth import stealth_async
+import trafilatura
 from config import config, SCRAPER_PROFILES_DIR
 from utils import log, retry, clean_text, humanize_behavior
 from state import State
@@ -23,15 +26,35 @@ GOOGLE_NEWS_TOPIC_IDS = {
 }
 
 async def _create_browser(pw: Any) -> BrowserContext:
-    """Enterprise-grade persistent context for scraper."""
-    return await pw.chromium.launch_persistent_context(
+    """Enterprise-grade persistent context for scraper with anti-detect features."""
+    resolutions = [{"width": 1920, "height": 1080}, {"width": 1366, "height": 768}, {"width": 1440, "height": 900}, {"width": 1536, "height": 864}]
+    res = random.choice(resolutions)
+
+    context = await pw.chromium.launch_persistent_context(
         SCRAPER_PROFILES_DIR,
         headless=config.HEADLESS_MODE,
-        args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+        args=[
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-infobars",
+            "--window-position=0,0",
+            "--ignore-certificate-errors",
+            "--ignore-certificate-errors-spki-list"
+        ],
         user_agent=config.USER_AGENT,
-        viewport={"width": 1366, "height": 768},
-        ignore_default_args=["--enable-automation"]
+        viewport=res,
+        ignore_default_args=["--enable-automation"],
+        color_scheme="dark" if random.random() > 0.5 else "light"
     )
+
+    # Hide webdriver navigator property
+    await context.add_init_script("""
+        Object.defineProperty(navigator, 'webdriver', {
+            get: () => undefined
+        })
+    """)
+
+    return context
 
 async def handle_popups(page: Page) -> None:
     try:
@@ -59,12 +82,14 @@ async def handle_popups(page: Page) -> None:
 
         # 2. Advanced JavaScript to click 'Accept' and remove AD elements
         await page.evaluate('''() => {
-            const keywords = ["Accept", "Agree", "Allow", "OK", "Consent", "I understand", "Got it", "Accept All", "Accept Cookies"];
+            const exact_keywords = ["accept", "agree", "allow", "ok", "got it", "accept all", "accept cookies", "i accept", "allow all", "consent", "i agree", "accept all cookies"];
+            const includes_keywords = ["accept", "agree", "allow", "consent", "got it"];
             const clickButtons = (root) => {
                 const elements = root.querySelectorAll('button, a, span, div');
                 for (const el of elements) {
-                    const text = (el.innerText || el.textContent || "").trim();
-                    if (keywords.some(kw => text === kw || text.includes(kw)) && text.length < 25) {
+                    const text = (el.innerText || el.textContent || "").trim().toLowerCase();
+                    const isMatch = exact_keywords.includes(text) || (text.length < 30 && includes_keywords.some(kw => text.includes(kw)));
+                    if (isMatch) {
                         try {
                             if (el.offsetWidth > 0 && el.offsetHeight > 0) {
                                 el.click();
@@ -107,57 +132,65 @@ async def _extract_article(page: Page) -> Optional[Dict[str, Any]]:
                         break
             except: continue
 
-        # Try multiple selectors for body text
-        body_html = ""
-        selectors = [
-            "article", ".article-body", "main", ".story-body", ".post-content", 
-            ".article__content", ".entry-content", ".article-text", ".post-body",
-            "#article-body", "#article-content", ".caas-body"
-        ]
-        for sel in selectors:
-            el = await page.query_selector(sel)
-            if el:
-                html = await el.inner_html()
-                if len(html) > 600: 
-                    body_html = html
-                    print(f"[DEBUG] Found content via selector: {sel} ({len(html)} chars)")
-                    break
+        # Phase 2: Modern Extraction using Trafilatura (Industry Standard)
+        html_content = await page.content()
+        extracted = trafilatura.extract(
+            html_content,
+            include_comments=False,
+            include_tables=False,
+            no_fallback=False
+        )
         
-        if not body_html: 
+        if extracted and len(extracted) > 600:
+            clean_body = extracted
+            print(f"[DEBUG] Content extracted via Trafilatura ({len(clean_body)} chars).")
+        else:
+            print(f"[DEBUG] Trafilatura failed or returned short text. Falling back to targeted DOM extraction.")
             # Extreme fallback: try to find the largest div with text
             body_html = await page.evaluate('''() => {
                 let largestDiv = null;
                 let maxLen = 0;
-                document.querySelectorAll('div, section').forEach(el => {
+                document.querySelectorAll('article, .article-body, main, .story-body, .entry-content, .post-content, #article-body, div').forEach(el => {
+                    // Ignore obvious ad, nav, and footer sections
+                    if(el.className.match(/ad|nav|menu|footer|sidebar|comment|related|popup/i)) return;
+                    if(el.id.match(/ad|nav|menu|footer|sidebar|comment|related|popup/i)) return;
+
                     const len = el.innerText.length;
                     if (len > maxLen) {
                         maxLen = len;
                         largestDiv = el;
                     }
                 });
-                return largestDiv ? largestDiv.innerHTML : document.body.innerHTML;
+                return largestDiv ? largestDiv.innerText : document.body.innerText;
             }''')
-            print(f"[DEBUG] Using fallback body extraction ({len(body_html)} chars).")
-        
-        soup = BeautifulSoup(body_html, "html.parser")
-        imgs: List[str] = []
-        for img in soup.find_all("img"):
-            src = img.get("src") or img.get("data-src")
-            if isinstance(src, str) and src.startswith("http") and "spacer" not in src.lower():
-                marker = f"[[IMG_{len(imgs) + 1}]]"
-                imgs.append(src)
-                new_tag = soup.new_tag("p")
-                new_tag.string = marker
-                img.replace_with(new_tag)
+            clean_body = clean_text(body_html)
+            print(f"[DEBUG] Using fallback body extraction ({len(clean_body)} chars).")
 
-        clean_body = clean_text(str(soup))
-        print(f"[DEBUG] Clean Body Length: {len(clean_body)}")
+        imgs: List[str] = []
+        if not featured_image:
+            # Try to grab the largest image in the content area if no meta image is found
+            imgs_srcs = await page.evaluate('''() => {
+                let srcs = [];
+                document.querySelectorAll('article img, main img, .entry-content img').forEach(img => {
+                    let src = img.src || img.dataset.src;
+                    if (src && src.startsWith('http') && img.width > 300) {
+                        srcs.push(src);
+                    }
+                });
+                return srcs;
+            }''')
+            if imgs_srcs:
+                featured_image = imgs_srcs[0]
+
         
         # --- Content-based Paywall/Subscription Detection ---
         paywall_keywords = [
             "subscribe to continue reading", "please log in to read", "create an account to read",
             "this article is for subscribers", "to read the full article", "subscribe for unlimited access",
-            "log in or register to continue", "read the rest of this story with a free account"
+            "log in or register to continue", "read the rest of this story with a free account",
+            "this is a premium article", "become a member to read", "sign in to read the full article",
+            "subscription required", "to continue reading, please subscribe", "already a subscriber? log in",
+            "sign up to continue reading", "unlock this article", "read this article for free by signing up"
         ]
         
         body_lower = clean_body.lower()
@@ -227,7 +260,11 @@ async def get_article_candidates(google_topic: str, state: State, rss_url: Optio
                             "nytimes.com", "washingtonpost.com", "wsj.com", "bloomberg.com", 
                             "thetimes.co.uk", "ft.com", "economist.com", "businessinsider.com",
                             "theathletic.com", "wired.com", "reuters.com", "telegraph.co.uk",
-                            "newyorker.com", "bostonglobe.com", "latimes.com", "theatlantic.com", "theguardian.com"
+                            "newyorker.com", "bostonglobe.com", "latimes.com", "theatlantic.com", "theguardian.com",
+                            "forbes.com", "theglobeandmail.com", "chicagotribune.com", "sfchronicle.com",
+                            "seattletimes.com", "dallasnews.com", "miamiherald.com", "inquirer.com", "nypost.com",
+                            "houstonchronicle.com", "ajc.com", "medium.com", "harvardbusinessreview.org",
+                            "thehill.com/premium", "independent.co.uk"
                         ]
                         domain_blocked = False
                         for domain in paywall_domains:
@@ -281,10 +318,34 @@ async def scrape_specific_article(url: str, state: State) -> Optional[Dict[str, 
             await page.route("**/*", block_unwanted)
             # -------------------------
 
+            # Apply Playwright Stealth to evade bot detection
+            await stealth_async(page)
+
             await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            await asyncio.sleep(2)
-            await handle_popups(page)
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+
+            # Complex Human Behavior (Bezier curves and read-pause simulation)
             await humanize_behavior(page)
+            await handle_popups(page)
+
+            # Simulate real reading speed scrolling before extraction
+            await page.evaluate('''async () => {
+                const pause = ms => new Promise(res => setTimeout(res, ms));
+                const totalHeight = document.body.scrollHeight;
+                let currentPos = window.scrollY;
+                let attempts = 0;
+                while (currentPos < totalHeight / 2 && attempts < 15) { // Scroll halfway through
+                    window.scrollBy(0, Math.floor(Math.random() * 300) + 100);
+                    await pause(Math.floor(Math.random() * 800) + 400); // Read pause
+
+                    let newPos = window.scrollY;
+                    if (newPos === currentPos) break; // Break if we hit the bottom of a short page
+                    currentPos = newPos;
+                    attempts++;
+                }
+            }''')
+            await asyncio.sleep(1)
+
             return await _extract_article(page)
         finally:
             if context: await context.close()
