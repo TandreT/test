@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import config, refresh_config, TEMP_IMAGE_PATH
 from state import State
 from scraper import get_article_candidates, scrape_specific_article
-from ai_rewriter import rewrite_article, fact_check
+from ai_rewriter import rewrite_article, fact_check, smart_filter_article
 from image_handler import get_image
 from publisher import publish_article
 from utils import log
@@ -81,6 +81,12 @@ async def run_cycle():
                         
                     if state.is_duplicate_topic(article["title"], article.get("body")):
                         log.info(f"Skipping duplicate content/title: {article['title']}")
+                        continue
+
+                    # Phase 3: Fast Pre-filter
+                    is_valid = await smart_filter_article(article["title"], article.get("body", ""))
+                    if not is_valid:
+                        log.info(f"Skipping junk article (AI Filtered): {article['title']}")
                         continue
 
                     # AI Phase

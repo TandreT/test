@@ -8,3 +8,6 @@ googlenewsdecoder==0.1.7
 Flask==3.0.3
 Pillow
 gradio_client
+playwright-stealth
+trafilatura
+google-generativeai
