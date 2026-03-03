@@ -83,14 +83,14 @@ async def run_cycle():
                         log.info(f"Skipping duplicate content/title: {article['title']}")
                         continue
 
-                    # Phase 3: Fast Pre-filter
-                    is_valid = await smart_filter_article(article["title"], article.get("body", ""))
-                    if not is_valid:
+                    # Phase 3: Fast Pre-filter & Metadata Generation
+                    filter_data = await smart_filter_article(article["title"], article.get("body", ""))
+                    if not filter_data.get("is_news", True):
                         log.info(f"Skipping junk article (AI Filtered): {article['title']}")
                         continue
 
                     # AI Phase
-                    log.info(f"Sending to AI for rewriting: {article['title']}")
+                    log.info(f"Sending to Browser AI for heavy rewriting: {article['title']}")
                     rewritten = await rewrite_article(article["title"], article["body"])
                     
                     if not rewritten or not rewritten.get("new_body") or len(rewritten.get("new_body", "")) < 400:
@@ -115,8 +115,9 @@ async def run_cycle():
                         "topic_name": topic["name"],
                         "image_path": image_path,
                         "source_url": article["source_url"],
-                        "tags": rewritten.get("tags", []),
-                        "seo_desc": rewritten.get("seo_desc", ""),
+                        # Use tags and seo_desc from the smart filter API if available, else from rewritten dict
+                        "tags": filter_data.get("tags") or rewritten.get("tags", []),
+                        "seo_desc": filter_data.get("seo_desc") or rewritten.get("seo_desc", ""),
                         "ai_tool": config.AI_TOOL,
                         "status": "pending"
                     }
