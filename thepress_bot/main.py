@@ -79,8 +79,8 @@ async def run_cycle():
                         log.warning(f"Could not scrape article from: {entry['url']}")
                         continue
                         
-                    if state.is_duplicate_topic(article["title"]):
-                        log.info(f"Skipping duplicate title: {article['title']}")
+                    if state.is_duplicate_topic(article["title"], article.get("body")):
+                        log.info(f"Skipping duplicate content/title: {article['title']}")
                         continue
 
                     # AI Phase
@@ -116,7 +116,7 @@ async def run_cycle():
                     }
                     
                     state.add_to_queue(article_data)
-                    state.record_published_url(article["source_url"], rewritten["new_title"])
+                    state.record_published_url(article["source_url"], rewritten["new_title"], article.get("body"))
                     log.info(f"Successfully added to queue: {rewritten['new_title']}")
                     success_in_topic = True
                     

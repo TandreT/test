@@ -1,0 +1,34 @@
+Loaded as API: https://black-forest-labs-flux-2-klein-9b.hf.space
+Client.predict() Usage Info
+---------------------------
+Named API endpoints: 3
+
+ - predict(image_list, api_name="/update_dimensions_from_image") -> (width, height)
+    Parameters:
+     - [Gallery] image_list: list[dict(image: dict(path: str | None (Path to a local file), url: str | None (Publicly available url or base64 encoded image), size: int | None (Size of image in bytes), orig_name: str | None (Original filename), mime_type: str | None (mime type of image), is_stream: bool (Can always be set to False), meta: dict(str, Any)), caption: str | None) | dict(video: filepath, caption: str | None)] (not required, defaults to:   [])
+    Returns:
+     - [Slider] width: float (numeric value between 256 and 1024)
+     - [Slider] height: float (numeric value between 256 and 1024)
+
+ - predict(mode_choice, api_name="/update_steps_from_mode") -> (number_of_inference_steps, guidance_scale)
+    Parameters:
+     - [Radio] mode_choice: Literal['Distilled (4 steps)', 'Base (50 steps)'] (not required, defaults to:   Distilled (4 steps))
+    Returns:
+     - [Slider] number_of_inference_steps: float (numeric value between 1 and 100)
+     - [Slider] guidance_scale: float (numeric value between 0.0 and 10.0)
+
+ - predict(prompt, input_images, mode_choice, seed, randomize_seed, width, height, num_inference_steps, guidance_scale, prompt_upsampling, api_name="/generate") -> (result, seed)
+    Parameters:
+     - [Textbox] prompt: str (required)
+     - [Gallery] input_images: list[dict(image: dict(path: str | None (Path to a local file), url: str | None (Publicly available url or base64 encoded image), size: int | None (Size of image in bytes), orig_name: str | None (Original filename), mime_type: str | None (mime type of image), is_stream: bool (Can always be set to False), meta: dict(str, Any)), caption: str | None) | dict(video: filepath, caption: str | None)] (not required, defaults to:   [])
+     - [Radio] mode_choice: Literal['Distilled (4 steps)', 'Base (50 steps)'] (not required, defaults to:   Distilled (4 steps))
+     - [Slider] seed: float (not required, defaults to:   0)
+     - [Checkbox] randomize_seed: bool (not required, defaults to:   True)
+     - [Slider] width: float (not required, defaults to:   1024)
+     - [Slider] height: float (not required, defaults to:   1024)
+     - [Slider] num_inference_steps: float (not required, defaults to:   4)
+     - [Slider] guidance_scale: float (not required, defaults to:   1.0)
+     - [Checkbox] prompt_upsampling: bool (not required, defaults to:   False)
+    Returns:
+     - [Image] result: dict(path: str | None (Path to a local file), url: str | None (Publicly available url or base64 encoded image), size: int | None (Size of image in bytes), orig_name: str | None (Original filename), mime_type: str | None (mime type of image), is_stream: bool (Can always be set to False), meta: dict(str, Any))
+     - [Slider] seed: float (numeric value between 0 and 2147483647)

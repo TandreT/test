@@ -97,6 +97,8 @@ async def process_image_with_flux(image_path: str, prompt: str) -> str:
     try:
         # Run in a separate thread to avoid blocking the event loop
         def _run_flux():
+            # Restore the original parameters because the custom HuggingFace Space API actually expects
+            # `input_images` with api_name="/generate" for image-to-image transformation.
             client = Client("black-forest-labs/FLUX.2-klein-9B", token=HF_TOKEN)
             result = client.predict(
                 prompt=f"Remove all logos, watermarks, and news website text. {prompt}. Strictly preserve people's faces, clothing, and the original journalistic context.",
@@ -116,20 +118,42 @@ async def process_image_with_flux(image_path: str, prompt: str) -> str:
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(None, _run_flux)
         
-        if result and isinstance(result, list) and len(result) > 0:
-            # Gradio client returns a list of files or dictionaries
-            res_path = result[0]
-            if isinstance(res_path, dict) and 'path' in res_path:
-                res_path = res_path['path']
-            
-            if os.path.exists(res_path):
-                new_filename = f"flux_{os.path.basename(image_path)}"
-                new_path = os.path.join(UPLOADS_DIR, new_filename)
-                import shutil
-                shutil.copy(res_path, new_path)
-                log.info(f"FLUX processing successful: {new_path}")
-                return new_path
+        # The Gradio API returns a tuple: (result_image_dict, seed)
+        # where result_image_dict is dict(path: str, url: str, ...)
+        res_path = None
+
+        if result:
+            # Handle tuple response (standard for this space: (dict, float))
+            if isinstance(result, tuple) and len(result) > 0:
+                img_data = result[0]
+                if isinstance(img_data, dict) and 'path' in img_data:
+                    res_path = img_data['path']
+                elif isinstance(img_data, str):
+                    res_path = img_data
+            # Handle list response (just in case)
+            elif isinstance(result, list) and len(result) > 0:
+                img_data = result[0]
+                if isinstance(img_data, dict) and 'path' in img_data:
+                    res_path = img_data['path']
+                elif isinstance(img_data, str):
+                    res_path = img_data
+            # Handle direct dictionary response
+            elif isinstance(result, dict) and 'path' in result:
+                res_path = result['path']
+            # Handle string response (direct filepath)
+            elif isinstance(result, str):
+                res_path = result
                 
+        if res_path and os.path.exists(res_path):
+            new_filename = f"flux_{os.path.basename(image_path)}"
+            new_path = os.path.join(UPLOADS_DIR, new_filename)
+            import shutil
+            shutil.copy(res_path, new_path)
+            log.info(f"FLUX processing successful: {new_path}")
+            return new_path
+        else:
+            log.warning(f"FLUX returned an unexpected format or unreadable path: {result}")
+
     except Exception as e:
         log.error(f"FLUX.2 processing failed: {e}")
             

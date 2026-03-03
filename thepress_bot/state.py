@@ -54,7 +54,7 @@ class State:
         self._save()
         return topics[idx]
 
-    def is_duplicate_topic(self, new_title: str, threshold: Optional[float] = None) -> bool:
+    def is_duplicate_topic(self, new_title: str, new_body: Optional[str] = None, threshold: Optional[float] = None) -> bool:
         if threshold is None:
             try:
                 from config import config
@@ -65,25 +65,46 @@ class State:
         # Clean title for more accurate comparison
         new_title_clean = "".join(e for e in new_title.lower() if e.isalnum())
         
+        # We only take the first 1000 chars of the body for comparison to save time
+        new_body_clean = ""
+        if new_body:
+            new_body_clean = "".join(e for e in new_body.lower() if e.isalnum())[:1000]
+
         for entry in self.data.get("published_urls", []):
             existing_title = ""
+            existing_body = ""
             if isinstance(entry, str):
                 existing_title = entry
             elif isinstance(entry, dict):
                 existing_title = entry.get("title", "")
+                existing_body = entry.get("body_hash", "")
             
             if not existing_title: continue
             
             existing_title_clean = "".join(e for e in existing_title.lower() if e.isalnum())
             
-            # 1. Exact match
+            # 1. Exact match title
             if new_title_clean == existing_title_clean:
                 return True
                 
-            # 2. Fuzzy match
+            # 2. Fuzzy match title
             sim = difflib.SequenceMatcher(None, new_title_clean, existing_title_clean).ratio()
             if sim > threshold: return True
             
+            # 3. Fuzzy match body (if provided and exists in history)
+            if new_body_clean and existing_body:
+                # Fast fail check: If the lengths of the body texts are vastly different, skip the expensive SequenceMatcher
+                len_diff = abs(len(new_body_clean) - len(existing_body))
+                max_len = max(len(new_body_clean), len(existing_body))
+
+                # If length difference alone makes it impossible to reach the threshold, skip
+                if max_len > 0 and (1 - len_diff / max_len) < threshold:
+                    continue
+
+                body_sim = difflib.SequenceMatcher(None, new_body_clean, existing_body).ratio()
+                if body_sim > threshold:
+                    return True
+
         return False
 
     def add_to_queue(self, article_data: Dict[str, Any]) -> None:
@@ -153,7 +174,16 @@ class State:
         self._save()
         return selected
 
-    def record_published_url(self, url: str, title: str) -> None:
-        self.data.setdefault("published_urls", []).append({"url": url, "title": title, "date": datetime.now().isoformat()})
+    def record_published_url(self, url: str, title: str, body: Optional[str] = None) -> None:
+        body_hash = ""
+        if body:
+            body_hash = "".join(e for e in body.lower() if e.isalnum())[:1000]
+
+        self.data.setdefault("published_urls", []).append({
+            "url": url,
+            "title": title,
+            "body_hash": body_hash,
+            "date": datetime.now().isoformat()
+        })
         self.data["published_urls"] = self.data["published_urls"][-500:]
         self._save()
